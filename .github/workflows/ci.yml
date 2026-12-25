@@ -20,10 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Full verification
+  security:
+    name: Workflow, secret and dependency scans
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
@@ -45,16 +45,20 @@ jobs:
           ignore-unfixed: true
           exit-code: 1
 
+  go:
+    name: Go verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1a3a6d54512beeaffd394f8d516ca16f2c506a20 # 1.97.0
-        with:
-          components: rustfmt, clippy
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -83,6 +87,21 @@ jobs:
           go test -count=1 ./internal/storage -run 'TestMigration|TestLegacy|TestVisualCanon|TestWorldCanon|TestSnapshot'
           go test -count=1 ./internal/engine -run 'TestLoadStoryPack|TestSaveGame|TestLoadGame|TestLegacy|TestOutcome|TestOffscreen'
 
+  cross-compile:
+    name: Release binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Cross-compile release binaries
         run: |
           mkdir -p dist
@@ -96,6 +115,26 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -ldflags "$ldflags" -o dist/oneday-benchmark-windows-amd64.exe ./cmd/oneday-benchmark
           GOOS=windows GOARCH=amd64 go build -ldflags "$ldflags" -o dist/oneday-ascii-benchmark-windows-amd64.exe ./cmd/oneday-ascii-benchmark
 
+  gateway:
+    name: Gateway checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1a3a6d54512beeaffd394f8d516ca16f2c506a20 # 1.97.0
+        with:
+          components: rustfmt, clippy
+
       - name: Check gateway formatting
         run: cargo fmt --manifest-path gateway/Cargo.toml -- --check
 
@@ -107,6 +146,30 @@ jobs:
 
       - name: Build gateway
         run: cargo build --manifest-path gateway/Cargo.toml
+
+  web:
+    name: Web tests and browser gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install web dependencies
+        working-directory: gateway/web
+        run: bun install --frozen-lockfile
 
       - name: Run web tests
         working-directory: gateway/web
@@ -123,6 +186,15 @@ jobs:
       - name: Run desktop and mobile browser gates
         working-directory: gateway/web
         run: bun run test:e2e
+
+  image:
+    name: Gateway image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Build and smoke-test gateway image
         run: |
@@ -141,3 +213,21 @@ jobs:
           grep -Fqx 'oneday ci' <<<"$version_output"
           grep -Fqx "commit: ${GITHUB_SHA:0:12}" <<<"$version_output"
           grep -Fqx 'dirty: false' <<<"$version_output"
+
+  verify:
+    # The release pull request gate looks for this exact check name.
+    name: Full verification
+    needs: [security, go, cross-compile, gateway, web, image]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            [[ "$result" == "success" ]] || exit 1
+          done
