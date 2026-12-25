@@ -45,6 +45,15 @@ jobs:
           ignore-unfixed: true
           exit-code: 1
 
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Scan Go dependencies for reachable vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
+
   go:
     name: Go verification
     runs-on: ubuntu-24.04
@@ -71,9 +80,6 @@ jobs:
 
       - name: Run Go verification gate
         run: make verify
-
-      - name: Scan Go dependencies for reachable vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
 
       - name: Run non-live command smoke checks
         run: |
